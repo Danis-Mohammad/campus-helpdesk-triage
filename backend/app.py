@@ -4,6 +4,7 @@ from flask_cors import CORS
 from models import db, Request, Review
 import store
 import ml_triage as triage
+import os
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 app = Flask(__name__, static_folder=str(FRONTEND), static_url_path="")

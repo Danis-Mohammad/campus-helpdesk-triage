@@ -406,11 +406,24 @@ export default function App() {
     try { setRequests(await api.requests(actorId)); setError(""); } catch (e: any) { setError(e.message); }
   }
 
+  const priorityWeight: Record<string, number> = { high: 3, medium: 2, low: 1, "": 0 };
+
   const visible = [...requests].filter((r) => {
       if (actor?.team) return r.review.team === actor.team && r.review.status !== "resolved";
       if (actor?.role === "Student") return r.studentId === actor.id;
       return true;
-    }).sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime());
+    }).sort((a, b) => {
+      // 1. Sort by Priority (High -> Med -> Low -> Unassigned)
+      const weightA = priorityWeight[a.review.priority] || 0;
+      const weightB = priorityWeight[b.review.priority] || 0;
+      
+      if (weightA !== weightB) {
+        return weightB - weightA; 
+      }
+      
+      // 2. If priorities are equal, sort by newest first
+      return new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime();
+    });
 
   const selected = visible.find((r) => r.id === pickedId) ?? visible[0] ?? null;
 
