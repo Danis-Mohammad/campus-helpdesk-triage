@@ -161,4 +161,4 @@ with app.app_context():  # runs under `flask run` / gunicorn too, not only `pyth
     store.seed_database()
 
 if __name__ == "__main__":
-    app.run(port=5000, debug=True)
+    app.run(port=5000,)
