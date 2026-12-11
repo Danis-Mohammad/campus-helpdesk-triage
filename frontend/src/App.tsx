@@ -44,13 +44,13 @@ function getSlaStatus(receivedAt: string, priority: string, firstResponseAt?: st
 }
 
 // ==========================================
-// 2. API HELPER
+// 2. API HELPER (Now uses Secure Tokens)
 // ==========================================
 const BASE = "/api";
-async function call<T>(path: string, init: RequestInit = {}, accountId?: string): Promise<T> {
+async function call<T>(path: string, init: RequestInit = {}, token?: string | null): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  if (accountId) headers.set("X-Account-Id", accountId);
+  if (token) headers.set("X-Auth-Token", token); // Send token, not raw ID
   const res = await fetch(BASE + path, { ...init, headers });
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
@@ -60,38 +60,54 @@ async function call<T>(path: string, init: RequestInit = {}, accountId?: string)
 }
 const api = {
   accounts: () => call<Account[]>("/accounts"),
-  requests: (accountId: string) => call<Request[]>("/requests", {}, accountId),
-  createRequest: (accountId: string, body: any) => call<{ id: string }>("/requests", { method: "POST", body: JSON.stringify(body) }, accountId),
-  saveReview: (accountId: string, id: string, body: ReviewPatch) => call<any>(`/requests/${id}/review`, { method: "PATCH", body: JSON.stringify(body) }, accountId),
-  sendUpdate: (accountId: string, id: string, text: string) => call<any>(`/requests/${id}/updates`, { method: "POST", body: JSON.stringify({ text }) }, accountId),
+  login: (body: any) => call<{ token: string, actor: Account }>("/login", { method: "POST", body: JSON.stringify(body) }),
+  requests: (token: string) => call<Request[]>("/requests", {}, token),
+  createRequest: (token: string, body: any) => call<{ id: string }>("/requests", { method: "POST", body: JSON.stringify(body) }, token),
+  saveReview: (token: string, id: string, body: ReviewPatch) => call<any>(`/requests/${id}/review`, { method: "PATCH", body: JSON.stringify(body) }, token),
+  sendUpdate: (token: string, id: string, text: string) => call<any>(`/requests/${id}/updates`, { method: "POST", body: JSON.stringify({ text }) }, token),
   suggest: (body: { subject: string; location: string; text: string }) => call<Suggestion>("/triage/suggest", { method: "POST", body: JSON.stringify(body) }),
 };
 
 // ==========================================
 // 3. SUB-COMPONENTS
 // ==========================================
-function SignIn({ accounts, error, onSignIn }: { accounts: Account[]; error: string; onSignIn: (id: string) => void }) {
+function SignIn({ accounts, error, onSignIn }: { accounts: Account[]; error: string; onSignIn: (token: string, actor: Account) => void }) {
   const [mode, setMode] = useState<"student" | "staff">("student");
   const [name, setName] = useState("");
   const [rollNo, setRollNo] = useState("");
   const [staffId, setStaffId] = useState("");
   const [loginError, setLoginError] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const STAFF_IDS: Record<string, string> = { "STF-ADM-001": "staff", "STF-NET-001": "network", "STF-FAC-001": "facilities", "STF-ACC-001": "accounts", "STF-STU-001": "student", "STF-LAB-001": "labs", "STF-EXM-001": "exams" };
   const STUDENT_ROLLS: Record<string, string> = { "aman verma": "21CS001", "sara khan": "21CS002" };
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError("");
+    setIsSubmitting(true);
+
+    let internalId = "";
     if (mode === "student") {
       const matched = accounts.find((a) => a.name.toLowerCase() === name.trim().toLowerCase() && a.role === "Student");
-      if (matched && STUDENT_ROLLS[matched.name.toLowerCase()] === rollNo.trim().toUpperCase()) onSignIn(matched.id);
-      else setLoginError("Invalid name or roll number.");
+      if (matched && STUDENT_ROLLS[matched.name.toLowerCase()] === rollNo.trim().toUpperCase()) internalId = matched.id;
     } else {
-      const internalId = STAFF_IDS[staffId.trim().toUpperCase()];
-      const matched = accounts.find((a) => a.id === internalId);
-      if (matched) onSignIn(matched.id);
-      else setLoginError("Invalid Staff ID.");
+      internalId = STAFF_IDS[staffId.trim().toUpperCase()] || "";
+    }
+
+    if (!internalId) {
+      setLoginError(mode === "student" ? "Invalid name or roll number." : "Invalid Staff ID.");
+      setIsSubmitting(false);
+      return;
+    }
+
+    try {
+      const res = await api.login({ id: internalId });
+      onSignIn(res.token, res.actor);
+    } catch (err: any) {
+      setLoginError("Login failed. Please try again.");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -120,11 +136,14 @@ function SignIn({ accounts, error, onSignIn }: { accounts: Account[]; error: str
                 <label>Roll Number<input type="text" value={rollNo} onChange={(e) => setRollNo(e.target.value)} placeholder="e.g. 21CS001" required /></label>
               </>
             ) : (
-              <label>Staff ID (Encrypted)<input type="text" value={staffId} onChange={(e) => setStaffId(e.target.value)} placeholder="e.g. STF-NET-001" required /></label>
+              // FIXED: Removed the word "Encrypted"
+              <label>Staff ID<input type="text" value={staffId} onChange={(e) => setStaffId(e.target.value)} placeholder="e.g. STF-NET-001" required /></label>
             )}
             {loginError && <p className="error" role="alert">{loginError}</p>}
             {error && <p className="error" role="alert">{error}</p>}
-            <button type="submit" className="primary" style={{ marginTop: '1rem', width: '100%', padding: '0.8rem' }}>Sign In</button>
+            <button type="submit" className="primary" style={{ marginTop: '1rem', width: '100%', padding: '0.8rem' }} disabled={isSubmitting}>
+              {isSubmitting ? "Authenticating..." : "Sign In"}
+            </button>
           </form>
 
           <div className="demo-creds">
@@ -380,11 +399,16 @@ function IntakeDialog({ staff, onClose, onSubmit }: { staff: boolean; onClose: (
 // ==========================================
 // 4. MAIN APP COMPONENT
 // ==========================================
-const SESSION_KEY = "campus-helpdesk-account";
+const TOKEN_KEY = "campus-helpdesk-token";
+const ACTOR_KEY = "campus-helpdesk-actor";
 
 export default function App() {
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [actorId, setActorId] = useState<string | null>(() => sessionStorage.getItem(SESSION_KEY));
+  const [token, setToken] = useState<string | null>(() => sessionStorage.getItem(TOKEN_KEY));
+  const [actor, setActor] = useState<Account | null>(() => {
+    const saved = sessionStorage.getItem(ACTOR_KEY);
+    return saved ? JSON.parse(saved) : null;
+  });
   const [requests, setRequests] = useState<Request[]>([]);
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -393,17 +417,16 @@ export default function App() {
   
   const [viewMode, setViewMode] = useState<"inbox" | "reports">("inbox");
 
-  const actor = accounts.find((a) => a.id === actorId) ?? null;
   const staff = actor?.role === "Staff";
 
   useEffect(() => { api.accounts().then(setAccounts).catch((e) => setError(e.message)); }, []);
-  useEffect(() => { if (actorId) void refresh(); else setRequests([]); }, [actorId]);
+  useEffect(() => { if (token) void refresh(); else setRequests([]); }, [token]);
   useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(""), 4000); return () => clearTimeout(t); }, [notice]);
-  useEffect(() => { if (!actorId) return; const interval = setInterval(() => { void refresh(); }, 5000); return () => clearInterval(interval); }, [actorId]);
+  useEffect(() => { if (!token) return; const interval = setInterval(() => { void refresh(); }, 5000); return () => clearInterval(interval); }, [token]);
 
   async function refresh() {
-    if (!actorId) return;
-    try { setRequests(await api.requests(actorId)); setError(""); } catch (e: any) { setError(e.message); }
+    if (!token) return;
+    try { setRequests(await api.requests(token)); setError(""); } catch (e: any) { setError(e.message); }
   }
 
   const priorityWeight: Record<string, number> = { high: 3, medium: 2, low: 1, "": 0 };
@@ -413,38 +436,45 @@ export default function App() {
       if (actor?.role === "Student") return r.studentId === actor.id;
       return true;
     }).sort((a, b) => {
-      // 1. Sort by Priority (High -> Med -> Low -> Unassigned)
       const weightA = priorityWeight[a.review.priority] || 0;
       const weightB = priorityWeight[b.review.priority] || 0;
-      
-      if (weightA !== weightB) {
-        return weightB - weightA; 
-      }
-      
-      // 2. If priorities are equal, sort by newest first
+      if (weightA !== weightB) return weightB - weightA; 
       return new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime();
     });
 
   const selected = visible.find((r) => r.id === pickedId) ?? visible[0] ?? null;
 
   async function saveReview(changes: ReviewPatch) {
-    if (!actor || !selected) return;
+    if (!token || !selected) return;
     if (changes.team && changes.handoff?.trim() && changes.status === "new") changes.status = "assigned";
     if (changes.status === "assigned" && (!changes.team || !changes.handoff?.trim())) { setNotice("Choose a team and write a handoff before assigning."); return; }
-    try { await api.saveReview(actor.id, selected.id, changes); await refresh(); setNotice("Triage saved."); } catch (e: any) { setError(e.message); }
+    try { await api.saveReview(token, selected.id, changes); await refresh(); setNotice("Triage saved."); } catch (e: any) { setError(e.message); }
   }
 
   async function sendUpdate(text: string) {
-    if (!actor || !selected) return;
-    try { await api.sendUpdate(actor.id, selected.id, text); await refresh(); setNotice("Update sent."); } catch (e: any) { setError(e.message); }
+    if (!token || !selected) return;
+    try { await api.sendUpdate(token, selected.id, text); await refresh(); setNotice("Update sent."); } catch (e: any) { setError(e.message); }
   }
 
   async function createRequest(values: any) {
-    if (!actor) return;
-    await api.createRequest(actor.id, values); setIntakeOpen(false); await refresh(); setNotice("Request saved."); 
+    if (!token) return;
+    await api.createRequest(token, values); setIntakeOpen(false); await refresh(); setNotice("Request saved."); 
   }
 
-  if (!actor) return <SignIn accounts={accounts} error={error} onSignIn={(id) => { sessionStorage.setItem(SESSION_KEY, id); setActorId(id); }} />;
+  function handleSignOut() {
+    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(ACTOR_KEY);
+    setToken(null);
+    setActor(null);
+    setRequests([]);
+  }
+
+  if (!actor || !token) return <SignIn accounts={accounts} error={error} onSignIn={(t, a) => {
+    sessionStorage.setItem(TOKEN_KEY, t);
+    sessionStorage.setItem(ACTOR_KEY, JSON.stringify(a));
+    setToken(t);
+    setActor(a);
+  }} />;
 
   const openCount = requests.filter((r) => r.review.status !== "resolved").length;
   const overdueCount = requests.filter((r) => staff && getSlaStatus(r.receivedAt, r.review.priority, r.review.firstResponseAt).isOverdue && r.review.status !== "resolved").length;
@@ -466,7 +496,7 @@ export default function App() {
         </nav>
         <div className="session">
           <div><strong>{actor.name}</strong><small>{actor.role}</small></div>
-          <button type="button" onClick={() => { sessionStorage.removeItem(SESSION_KEY); setActorId(null); }}>Sign out</button>
+          <button type="button" onClick={handleSignOut}>Sign out</button>
         </div>
       </aside>
 

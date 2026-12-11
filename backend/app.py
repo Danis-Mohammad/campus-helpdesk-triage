@@ -5,12 +5,15 @@ from models import db, Request, Review
 import store
 import ml_triage as triage
 import os
+from itsdangerous import URLSafeTimedSerializer
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 app = Flask(__name__, static_folder=str(FRONTEND), static_url_path="")
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///helpdesk.db'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['MAX_CONTENT_LENGTH'] = 3 * 1024 * 1024  # reject huge bodies before parsing
+app.config['SECRET_KEY'] = 'super-secret-hackathon-key' # In real life, use env variables
+serializer = URLSafeTimedSerializer(app.config['SECRET_KEY'])
 
 CORS(app)
 db.init_app(app)
@@ -22,6 +25,17 @@ ALLOWED = {
     "status":   {"new", "assigned", "active", "resolved"},
 }
 IMG_PREFIXES = ("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")
+
+def login():
+    body = request.get_json(silent=True) or {}
+    user_id = body.get("id")
+    actor = store.get_account_by_id(user_id)
+    if not actor:
+        return jsonify({"error": "Invalid credentials."}), 401
+    
+    # Generate a secure token
+    token = serializer.dumps({"id": actor["id"]})
+    return jsonify({"token": token, "actor": actor})
 
 def _text(body, key):
     v = body.get(key)
@@ -36,12 +50,15 @@ def _visible(actor, r):
     return True            # helpdesk desk sees everything
 
 def _require_actor():
-    # Old: actor = store.ACCOUNT_BY_ID.get(request.headers.get("X-Account-Id"))
-    actor = store.get_account_by_id(request.headers.get("X-Account-Id")) # <--- Use the SQL database
-    if not actor:
+    token = request.headers.get("X-Auth-Token")
+    if not token:
         return None, (jsonify({"error": "Sign in first."}), 401)
+    try:
+        data = serializer.loads(token, max_age=86400) # Expires in 24 hours
+        actor = store.get_account_by_id(data["id"])
+    except Exception:
+        return None, (jsonify({"error": "Invalid or expired token."}), 401)
     return actor, None
-
 
 @app.get("/api/accounts")
 def accounts():

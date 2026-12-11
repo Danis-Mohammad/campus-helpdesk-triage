@@ -48,7 +48,12 @@ def seed_database():
     student_lookup = {u.name.lower(): u.id for u in User.query.filter_by(role="Student").all()}
     
     now = datetime.now(timezone.utc)
-    time_offsets = [30, 120, 1440, 300, 10, 150] 
+    time_offsets = [
+        30, 120, 1440, 300, 10, 150, 60, 240, 500, 1000, 
+        2000, 3000, 4000, 100, 50, 800, 1200, 2200, 3500, 4100,
+        20, 45, 90, 180, 360, 720, 1080, 1500, 1800, 2100,
+        2500, 2800, 3100, 3300, 3600, 3800, 3900, 4000, 4200, 4300
+    ]
 
     for i, row in enumerate(rows):
         offset = time_offsets[i] if i < len(time_offsets) else 60
